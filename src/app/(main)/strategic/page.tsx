@@ -10,35 +10,67 @@ import { formatUGX } from '@/lib/utils';
 import { useOnboarding } from '@/hooks/use-onboarding';
 import type { WeeklyData } from '@/lib/types';
 
-// Generate demo data for 12 weeks
-const generateDemoData = (): WeeklyData[] => {
+import type { DailyEntry } from '@/lib/types';
+
+// Load real data from localStorage for last 12 weeks
+const loadRealWeeklyData = (bakeryId: string): WeeklyData[] => {
+  if (typeof window === 'undefined') {
+    return [];
+  }
+
   const data: WeeklyData[] = [];
   const now = new Date();
 
-  for (let i = 11; i >= 0; i--) {
-    const date = new Date(now);
-    date.setDate(date.getDate() - (i * 7));
-    const weekNum = 12 - i;
+  // For each of the last 12 weeks
+  for (let weekIndex = 11; weekIndex >= 0; weekIndex--) {
+    const weekNum = 12 - weekIndex;
 
-    // Simulate realistic bakery data with some variance
-    const baseProduction = 15 + Math.random() * 10;
-    const salesRate = 0.75 + Math.random() * 0.2;
+    // Calculate the start of this week (going back weekIndex weeks)
+    const weekStart = new Date(now);
+    weekStart.setDate(weekStart.getDate() - (weekIndex * 7) - weekStart.getDay());
 
-    const production = Math.round(baseProduction * 9300);
-    const sales = Math.round(production * salesRate);
-    const costs = Math.round(baseProduction * 5200);
-    const profit = sales - costs;
+    let weekProduction = 0;
+    let weekSales = 0;
+    let weekCosts = 0;
+    let daysWithData = 0;
+
+    // Load all 7 days of this week
+    for (let day = 0; day < 7; day++) {
+      const date = new Date(weekStart);
+      date.setDate(date.getDate() + day);
+      const dateString = date.toISOString().split('T')[0];
+      const key = `biss-entry-${bakeryId}-${dateString}`;
+
+      try {
+        const stored = localStorage.getItem(key);
+        if (stored) {
+          const entry: DailyEntry = JSON.parse(stored);
+          if (entry.totals) {
+            weekProduction += entry.totals.productionValue || 0;
+            weekSales += entry.totals.salesTotal || 0;
+            weekCosts += entry.totals.ingredientCost || 0;
+            daysWithData++;
+          }
+        }
+      } catch {
+        // Skip invalid entries
+      }
+    }
+
+    const profit = weekSales - weekCosts;
+    const margin = weekSales > 0 ? ((profit / weekSales) * 100).toFixed(1) : '0';
 
     data.push({
       week: `W${weekNum}`,
-      date: date.toISOString().split('T')[0],
-      production,
-      sales,
-      costs,
+      date: weekStart.toISOString().split('T')[0],
+      production: weekProduction,
+      sales: weekSales,
+      costs: weekCosts,
       profit,
-      margin: ((profit / sales) * 100).toFixed(1)
+      margin
     });
   }
+
   return data;
 };
 
@@ -53,21 +85,14 @@ export default function StrategicDashboard() {
   const currentBakery = BAKERIES.find(b => b.id === bakery);
 
   useEffect(() => {
-    // Load or generate demo data
+    // Load real data from localStorage
     const loadData = async () => {
       setLoading(true);
       try {
-        const storageKey = `biss-strategic-${bakery}`;
-        const stored = localStorage.getItem(storageKey);
-        if (stored) {
-          setData(JSON.parse(stored));
-        } else {
-          const demoData = generateDemoData();
-          setData(demoData);
-          localStorage.setItem(storageKey, JSON.stringify(demoData));
-        }
+        const realData = loadRealWeeklyData(bakery);
+        setData(realData);
       } catch {
-        setData(generateDemoData());
+        setData([]);
       }
       setLoading(false);
     };
@@ -311,8 +336,20 @@ export default function StrategicDashboard() {
           </div>
         </div>
 
+        {/* Empty State */}
+        {totalSales === 0 && (
+          <div className="mt-6 bg-slate-800/50 border border-slate-700 rounded-xl p-8 text-center">
+            <div className="text-4xl mb-4">📊</div>
+            <h3 className="text-lg font-bold mb-2">No Data Yet</h3>
+            <p className="text-slate-400">
+              Start by entering daily production and sales as a Bakery Manager.
+              Weekly data will appear here automatically.
+            </p>
+          </div>
+        )}
+
         <div className="mt-4 text-center text-sm text-slate-500">
-          Data persists across sessions • {currentBakery?.name || bakery} Bakery
+          Real data from {currentBakery?.name || bakery} • Last 12 weeks
         </div>
       </div>
     </div>

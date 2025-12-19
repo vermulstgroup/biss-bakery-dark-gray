@@ -1,38 +1,119 @@
 "use client";
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, Cell } from 'recharts';
 import { ArrowLeft } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { BAKERIES, PRODUCTS } from '@/lib/data';
 import { formatUGX } from '@/lib/utils';
+import type { DailyEntry } from '@/lib/types';
 
-// Simulated performance data for all bakeries
-const BAKERIES_DATA: { [key: string]: {
-  status: 'profitable' | 'loss' | 'breakeven';
+// Load real bakery performance data from localStorage
+const loadBakeryPerformance = (bakeryId: string, bakeryName: string): {
+  status: 'profitable' | 'loss' | 'breakeven' | 'nodata';
   margin: number;
   weeklySales: number;
   weeklyProfit: number;
   trend: 'up' | 'down' | 'flat';
-}} = {
-  'Morulem': { status: 'profitable', margin: 13, weeklySales: 485000, weeklyProfit: 63000, trend: 'up' },
-  'Matany': { status: 'loss', margin: -12, weeklySales: 320000, weeklyProfit: -38400, trend: 'flat' },
-  'Katakwi': { status: 'profitable', margin: 8, weeklySales: 290000, weeklyProfit: 23200, trend: 'up' },
-  'Amudat': { status: 'breakeven', margin: 2, weeklySales: 180000, weeklyProfit: 3600, trend: 'down' },
-  'Kaabong': { status: 'profitable', margin: 15, weeklySales: 410000, weeklyProfit: 61500, trend: 'up' }
+} => {
+  if (typeof window === 'undefined') {
+    return { status: 'nodata', margin: 0, weeklySales: 0, weeklyProfit: 0, trend: 'flat' };
+  }
+
+  const today = new Date();
+  const entries: DailyEntry[] = [];
+  const previousWeekEntries: DailyEntry[] = [];
+
+  // Load last 7 days (this week)
+  for (let i = 0; i < 7; i++) {
+    const date = new Date(today);
+    date.setDate(date.getDate() - i);
+    const dateString = date.toISOString().split('T')[0];
+    const key = `biss-entry-${bakeryId}-${dateString}`;
+
+    try {
+      const stored = localStorage.getItem(key);
+      if (stored) {
+        entries.push(JSON.parse(stored));
+      }
+    } catch {
+      // Skip invalid entries
+    }
+  }
+
+  // Load previous 7 days (last week) for trend
+  for (let i = 7; i < 14; i++) {
+    const date = new Date(today);
+    date.setDate(date.getDate() - i);
+    const dateString = date.toISOString().split('T')[0];
+    const key = `biss-entry-${bakeryId}-${dateString}`;
+
+    try {
+      const stored = localStorage.getItem(key);
+      if (stored) {
+        previousWeekEntries.push(JSON.parse(stored));
+      }
+    } catch {
+      // Skip invalid entries
+    }
+  }
+
+  // Calculate this week totals
+  const weeklySales = entries.reduce((sum, e) => sum + (e.totals?.salesTotal || 0), 0);
+  const weeklyProfit = entries.reduce((sum, e) => sum + (e.totals?.profit || 0), 0);
+
+  // Calculate previous week totals for trend
+  const prevWeekProfit = previousWeekEntries.reduce((sum, e) => sum + (e.totals?.profit || 0), 0);
+
+  // Determine status
+  let status: 'profitable' | 'loss' | 'breakeven' | 'nodata' = 'nodata';
+  if (entries.length === 0) {
+    status = 'nodata';
+  } else if (weeklyProfit > 10000) {
+    status = 'profitable';
+  } else if (weeklyProfit < -10000) {
+    status = 'loss';
+  } else {
+    status = 'breakeven';
+  }
+
+  // Calculate margin
+  const margin = weeklySales > 0 ? Math.round((weeklyProfit / weeklySales) * 100) : 0;
+
+  // Determine trend
+  let trend: 'up' | 'down' | 'flat' = 'flat';
+  if (previousWeekEntries.length > 0 && entries.length > 0) {
+    const diff = weeklyProfit - prevWeekProfit;
+    if (diff > 10000) trend = 'up';
+    else if (diff < -10000) trend = 'down';
+  }
+
+  return { status, margin, weeklySales, weeklyProfit, trend };
 };
 
 export default function SupervisorDashboard() {
   const router = useRouter();
   const [selectedBakery, setSelectedBakery] = useState<string | null>(null);
   const [sortBy, setSortBy] = useState<'profit' | 'sales' | 'margin'>('profit');
+  const [isLoaded, setIsLoaded] = useState(false);
+  const [bakeryData, setBakeryData] = useState<{ [key: string]: ReturnType<typeof loadBakeryPerformance> }>({});
+
+  // Load real data from localStorage on mount
+  useEffect(() => {
+    const data: { [key: string]: ReturnType<typeof loadBakeryPerformance> } = {};
+    BAKERIES.forEach(bakery => {
+      data[bakery.id] = loadBakeryPerformance(bakery.id, bakery.name);
+    });
+    setBakeryData(data);
+    setIsLoaded(true);
+  }, []);
 
   // Merge bakery data with performance data
   const bakeries = useMemo(() => {
     return BAKERIES.map(bakery => ({
       ...bakery,
-      ...(BAKERIES_DATA[bakery.name] || {
+      ...(bakeryData[bakery.id] || {
         status: 'nodata' as const,
         margin: 0,
         weeklySales: 0,
@@ -40,7 +121,7 @@ export default function SupervisorDashboard() {
         trend: 'flat' as const
       })
     }));
-  }, []);
+  }, [bakeryData]);
 
   // Sort bakeries
   const sortedBakeries = useMemo(() => {
@@ -84,6 +165,18 @@ export default function SupervisorDashboard() {
     return '➡️';
   };
 
+  // Show loading state
+  if (!isLoaded) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 flex items-center justify-center">
+        <div className="text-xl text-purple-400">Loading bakery data...</div>
+      </div>
+    );
+  }
+
+  // Check if any bakery has data
+  const hasAnyData = bakeries.some(b => b.status !== 'nodata');
+
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-slate-900 text-white p-4">
       <div className="max-w-5xl mx-auto">
@@ -103,7 +196,7 @@ export default function SupervisorDashboard() {
               <span className="text-3xl">👁️</span>
               <h1 className="text-2xl font-bold">BISS Supervisor Dashboard</h1>
             </div>
-            <p className="text-slate-400">Multi-bakery overview • Read-only</p>
+            <p className="text-slate-400">Multi-bakery overview • Real-time data</p>
           </div>
           <div className="text-right">
             <div className="text-sm text-slate-400">Viewing as</div>
@@ -275,9 +368,21 @@ export default function SupervisorDashboard() {
           </div>
         )}
 
+        {/* Empty State */}
+        {!hasAnyData && (
+          <div className="mt-6 bg-slate-800/50 border border-slate-700 rounded-xl p-8 text-center">
+            <div className="text-4xl mb-4">📊</div>
+            <h3 className="text-lg font-bold mb-2">No Data Yet</h3>
+            <p className="text-slate-400">
+              Bakery managers need to enter daily production and sales data.
+              Once entries are saved, they will appear here automatically.
+            </p>
+          </div>
+        )}
+
         {/* Footer */}
         <div className="mt-6 text-center text-sm text-slate-500">
-          Read-only supervisor view • Data refreshes automatically
+          Real data from all bakeries • Refreshes on page load
         </div>
       </div>
     </div>
